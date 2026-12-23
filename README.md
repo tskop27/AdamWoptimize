@@ -1,90 +1,137 @@
 # AdamWoptimize
-A Python project for implementing the AdamW optimizer.
-## Mathematical Formulation & Nuances
 
-Reference: Loshchilov & Hutter (2017/2019), *Decoupled Weight Decay Regularization*.
+A from-scratch NumPy implementation of **AdamW**: the Adam optimiser with *decoupled* weight decay
+([Loshchilov & Hutter, *Decoupled Weight Decay Regularization*](https://arxiv.org/abs/1711.05101)).
 
-### 1. Why L2 Regularization $\neq$ Weight Decay in Adam
+> **In one sentence:** Adam gives every weight its own step size. AdamW also shrinks the weights
+> directly, instead of mixing that shrinking into the gradient.
 
-In **plain SGD**, adding an $L_2$ penalty $\frac{\lambda}{2}\|\theta\|_2^2$ to the loss adds $\lambda \theta$ to the gradient:
+## Quick start
 
-$$
-\theta_t = \theta_{t-1} - \eta_t \left(\nabla_\theta L(\theta_{t-1}) + \lambda \theta_{t-1}\right)
-= (1 - \eta_t \lambda)\theta_{t-1} - \eta_t \nabla_\theta L(\theta_{t-1}).
-$$
+```bash
+pip install numpy pytest
+```
 
-In SGD, **$L_2$ regularization and weight decay are mathematically equivalent**.
+```python
+import numpy as np
+from adam import Adam
 
-In **Adam + $L_2$**, adding $\lambda \theta_{t-1}$ inside $g_t = \nabla_\theta L(\theta_{t-1}) + \lambda \theta_{t-1}$ feeds the penalty into **both** the first moment $m_t$ and the second moment $v_t$:
+target = np.array([3.0, -2.0])
+w = np.array([5.0, 5.0])
+opt = Adam([w], lr=0.05, weight_decay=0.01)
 
-$$
-\theta_t = \theta_{t-1} - \eta_t \frac{\widehat{\nabla L + \lambda \theta}}{\sqrt{\widehat{(\nabla L + \lambda \theta)^2}} + \epsilon}.
-$$
+for _ in range(2000):
+    opt.step([2 * (w - target)])   # gradient of ||w - target||^2
 
-This introduces three distortions:
-1. **Non-uniform shrinkage:** The decay term $\lambda \theta_{t-1}$ is divided by $\sqrt{\hat{v}_t} + \epsilon$. Parameters with large historical gradients get *weaker* decay; parameters with small historical gradients get *stronger* decay.
-2. **No scalar fix:** Because $\sqrt{\hat{v}_t}$ varies per coordinate and per step, no rescaling of the scalar $\lambda$ recovers uniform weight decay.
-3. **Momentum lag:** The penalty is smoothed through $m_t$ instead of shrinking $\theta_{t-1}$ directly.
+print(w)   # close to [3, -2], nudged slightly toward 0 by the decay
+```
 
-### 2. Full AdamW Update Equations
+Parameters are updated in place. With a zero gradient, only the decay acts:
 
-With $m_0 = 0$, $v_0 = 0$, exponential decay rates $\beta_1, \beta_2 \in [0, 1)$, stability term $\epsilon$, learning rate $\eta_t$, and weight decay $\lambda$:
+```python
+w = np.array([1.0, -2.0])
+Adam([w], lr=0.1, weight_decay=0.5).step([np.zeros(2)])
+print(w)   # [ 0.95 -1.9 ]  each weight shrinks by a factor 1 - lr * weight_decay
+```
+
+## Notation
+
+| Symbol | Meaning |
+| :--- | :--- |
+| $\theta$ | the weights |
+| $g_t$ | gradient of the loss at step $t$ (no penalty added) |
+| $m_t$ | running average of $g$: the smoothed direction |
+| $v_t$ | running average of $g^2$: the typical gradient size |
+| $\beta_1, \beta_2$ | how long $m$ and $v$ remember (defaults 0.9 and 0.999) |
+| $\epsilon$ | tiny constant that avoids division by zero (default $10^{-8}$) |
+| $\alpha$ | base learning rate |
+| $\eta_t$ | schedule multiplier (1 if you use no schedule) |
+| $\gamma_t = \alpha\eta_t$ | learning rate actually used at step $t$ |
+| $\lambda$ | weight-decay strength |
+
+## The AdamW update
 
 $$
 \begin{aligned}
 g_t &= \nabla_\theta L(\theta_{t-1}) \\
-m_t &= \beta_1 m_{t-1} + (1 - \beta_1) g_t \\
-v_t &= \beta_2 v_{t-1} + (1 - \beta_2) g_t \odot g_t \\
-\hat{m}_t &= \frac{m_t}{1 - \beta_1^t}, \qquad \hat{v}_t = \frac{v_t}{1 - \beta_2^t} \\
-\theta_t &= (1 - \eta_t \lambda)\,\theta_{t-1} - \eta_t \frac{\hat{m}_t}{\sqrt{\hat{v}_t} + \epsilon}.
+m_t &= \beta_1 m_{t-1} + (1-\beta_1)\,g_t \\
+v_t &= \beta_2 v_{t-1} + (1-\beta_2)\,g_t \odot g_t \\
+\hat m_t &= \frac{m_t}{1-\beta_1^{\,t}}, \qquad \hat v_t = \frac{v_t}{1-\beta_2^{\,t}} \\
+\theta_t &= \theta_{t-1} - \eta_t\left(\alpha\,\frac{\hat m_t}{\sqrt{\hat v_t}+\epsilon} + \lambda\,\theta_{t-1}\right)
 \end{aligned}
 $$
 
-### 3. Why Bias Correction Is Needed
+The first four lines are plain Adam. The only new idea is the last term, $\lambda\theta_{t-1}$.
+It sits **outside** the fraction, so it is never divided by $\sqrt{\hat v_t}$.
 
-Unrolling the recursion from $m_0 = 0$:
+## Why not just add an L2 penalty?
 
-$$
-m_t = (1 - \beta_1) \sum_{i=1}^{t} \beta_1^{t-i} g_i.
-$$
-
-Assuming local stationarity ($\mathbb{E}[g_i] = \mathbb{E}[g_t]$):
+In **plain SGD**, adding $\frac{\lambda}{2}\lVert\theta\rVert^2$ to the loss adds $\lambda\theta$ to the gradient:
 
 $$
-\mathbb{E}[m_t] = \mathbb{E}[g_t] (1 - \beta_1) \sum_{k=0}^{t-1} \beta_1^k
-= \mathbb{E}[g_t] (1 - \beta_1^t).
+\theta_t = \theta_{t-1} - \eta\left(\nabla L + \lambda\theta_{t-1}\right) = (1-\eta\lambda)\,\theta_{t-1} - \eta\,\nabla L
 $$
 
-Dividing by $(1 - \beta_1^t)$ removes the zero-initialization bias. The exact same derivation gives $\hat{v}_t = v_t / (1 - \beta_2^t)$—especially critical at $t = 1$ when $\beta_2 = 0.999$, where $1 - \beta_2^1 = 0.001$ would otherwise underestimate variance by $1000\times$.
+That is exactly weight decay, so the two are equivalent.
 
-### 4. Paper vs. PyTorch Parameterization
+In **Adam**, the penalty becomes part of $g_t$, so it flows into both $m_t$ and $v_t$ and gets divided by $\sqrt{\hat v_t}$ like everything else. This causes three problems:
 
-- **Original paper:** separates schedule multiplier $\eta_t \in [0, 1]$ from base learning rate $\alpha$:
-  $$
-  \theta_t = \theta_{t-1} - \eta_t \left(\alpha \frac{\hat{m}_t}{\sqrt{\hat{v}_t} + \epsilon} + \lambda \theta_{t-1}\right).
-  $$
-  Changing $\alpha$ leaves per-step decay $\eta_t \lambda$ unchanged.
-- **PyTorch `AdamW`:** applies the current learning rate $\gamma_t = \eta_t \alpha$ to both terms:
-  $$
-  \theta_t = (1 - \gamma_t \lambda)\theta_{t-1} - \gamma_t \frac{\hat{m}_t}{\sqrt{\hat{v}_t} + \epsilon}.
-  $$
-  Halving the base LR also halves the effective decay rate unless you double $\lambda$.
+1. **Uneven shrinkage.** Weights with large gradients are decayed less, and weights with small gradients are decayed more.
+2. **No scalar fix.** $\sqrt{\hat v_t}$ differs per weight and per step, so no single choice of $\lambda$ restores uniform decay.
+3. **Momentum lag.** The penalty is smoothed through $m_t$ instead of shrinking $\theta$ directly.
 
-### 5. Practical & Mathematical Nuances
+*Example:* two weights both equal 10, each with a penalty gradient of 0.1. Weight A's gradients are typically about 100 and weight B's about 1.
+With Adam + L2, A is pulled toward zero about 100 times more weakly than B. AdamW shrinks both by the same fraction.
 
-- **Approximate scale invariance:** When $\epsilon \ll \sqrt{\hat{v}_t}$ and gradients are roughly steady ($g_i \approx g$), $\hat{m}_t / \sqrt{\hat{v}_t} \approx \operatorname{sign}(g)$, so gradient step magnitudes stay close to $\pm \gamma_t$ regardless of raw gradient scale.
-- **Decay half-life:** Ignoring gradient updates, $\theta_t = (1 - \gamma\lambda)^t \theta_0 \approx e^{-\gamma\lambda t}\theta_0$, giving every decayed weight the same half-life of $\frac{\ln 2}{\gamma\lambda}$ steps.
-- **Effective EMA window:** An exponential moving average retains mass over roughly $\frac{1}{1-\beta}$ steps ($\beta_1 = 0.9 \Rightarrow \sim 10$ steps; $\beta_2 = 0.999 \Rightarrow \sim 1000$ steps). Many large-batch runs lower $\beta_2$ to $0.95\text{–}0.98$ to adapt faster to curvature shifts.
-- **Placement of $\epsilon$:** Putting $\epsilon$ outside the square root ($\sqrt{\hat{v}_t} + \epsilon$, default $10^{-8}$) prevents division by zero cleanly. When gradients are near zero or underflow in mixed precision, $\epsilon$ dominates and shifts the update toward momentum-SGD.
-- **Early-step warmup:** At small $t$, $\hat{v}_t$ is estimated from only a few samples and has high variance; linear LR warmup prevents noisy early denominators from causing oversized updates.
-- **Selective decay:** Set $\lambda = 0$ on biases and normalization affine parameters ($\gamma, \beta$ in LayerNorm/RMSNorm/BatchNorm). Decaying norm gains hurts scale capacity, whereas decaying weight matrices feeding a normalization layer acts to regulate the *effective learning rate* (scaling $W \mapsto cW$ leaves normalized outputs invariant while scaling gradients by $1/c$).
-- **Batch/epoch scaling rule:** Loshchilov & Hutter suggest $\lambda = \lambda_{\text{norm}} \sqrt{\frac{b}{BT}}$ (batch size $b$, dataset size $B$, epochs $T$) to keep total regularization comparable across runs.
+## Why bias correction?
 
-### 6. Comparison Summary
+Unrolling the recursion from $m_0 = 0$ gives
 
-| Property | SGD + $L_2$ | Adam + $L_2$ | AdamW |
+$$
+m_t = (1-\beta_1)\sum_{i=1}^{t}\beta_1^{\,t-i}\,g_i .
+$$
+
+If the gradient is roughly stationary, $\mathbb{E}[m_t] = \mathbb{E}[g]\,(1-\beta_1^{\,t})$, so $m_t$ is too small by exactly that factor.
+Dividing by $1-\beta_1^{\,t}$ removes the bias. The same argument works for $v_t$ with $\mathbb{E}[g^2]$.
+It matters most at $t=1$: with $\beta_2=0.999$, $v_1 = 0.001\,g_1^2$ underestimates the mean of $g^2$ by a factor of 1000, which would make the first steps far too large.
+
+## Paper vs PyTorch
+
+The two conventions differ in whether the decay is multiplied by the learning rate.
+
+| | Original paper | PyTorch `AdamW` and this repo |
+| :--- | :--- | :--- |
+| Update | $\theta_t = \theta_{t-1} - \eta_t\left(\alpha\,\frac{\hat m_t}{\sqrt{\hat v_t}+\epsilon} + \lambda\,\theta_{t-1}\right)$ | $\theta_t = (1-\gamma_t\lambda)\,\theta_{t-1} - \gamma_t\,\frac{\hat m_t}{\sqrt{\hat v_t}+\epsilon}$ |
+| Decay per step | $\eta_t\lambda$ | $\gamma_t\lambda$ |
+| If you halve $\alpha$ | decay unchanged | decay also halves |
+| Conversion | $\lambda_{\text{paper}} = \alpha\,\lambda_{\text{PyTorch}}$ | |
+
+## Practical notes
+
+- **Step size is about $\gamma_t$.** When gradients are steady and $\epsilon \ll \sqrt{\hat v_t}$, $\hat m_t/\sqrt{\hat v_t} \approx \operatorname{sign}(g)$, so each step is close to $\gamma_t$ whatever the gradient's scale.
+- **Decay half-life.** Ignoring gradient updates, $\theta_t \approx e^{-\gamma\lambda t}\,\theta_0$, so every decayed weight halves every $\frac{\ln 2}{\gamma\lambda}$ steps. For $\gamma=10^{-3}$ and $\lambda=10^{-2}$ that is about 69,000 steps.
+- **Memory windows.** An average with factor $\beta$ remembers about $\frac{1}{1-\beta}$ steps: roughly 10 for $\beta_1=0.9$ and 1000 for $\beta_2=0.999$. Many large-batch runs lower $\beta_2$ to 0.95 to 0.98 so the optimiser adapts faster.
+- **Where $\epsilon$ goes.** It sits outside the square root. If gradients are near zero or underflow in mixed precision, $\epsilon$ dominates and the update behaves like momentum SGD.
+- **Warm-up.** Early on, $\hat v_t$ is estimated from only a few gradients and is noisy. A short linear learning-rate warm-up avoids oversized first steps.
+- **Selective decay.** Set $\lambda = 0$ for biases and for normalisation scale and shift parameters. Decay on weight matrices that feed a normalisation layer is still useful, because scaling $W \mapsto cW$ leaves the normalised output unchanged but scales its gradient by $1/c$, so decay helps keep the effective learning rate in check.
+- **Scaling rule.** Loshchilov and Hutter suggest $\lambda = \lambda_{\text{norm}}\sqrt{\frac{b}{BT}}$ (batch size $b$, training points per epoch $B$, number of epochs $T$) to keep total regularisation comparable across runs.
+
+## At a glance
+
+| Property | SGD + L2 | Adam + L2 | AdamW |
 | :--- | :--- | :--- | :--- |
-| Decay inside $g_t$? | Yes (equivalent) | Yes (distorted) | **No (decoupled)** |
-| Penalty divided by $\sqrt{\hat{v}_t}$? | No | **Yes (non-uniform)** | **No (uniform)** |
-| Penalty passes through $m_t$? | Optional | Yes | No |
-| LR vs. $\lambda$ coupling | Coupled | Tightly coupled | Cleaner (fully decoupled in paper form) |
+| Penalty inside $g_t$? | Yes (same as weight decay) | Yes (distorted) | **No** |
+| Penalty divided by $\sqrt{\hat v_t}$? | No | **Yes** | No |
+| Penalty passes through $m_t$? | Only with momentum | Yes | No |
+| $\lambda$ and learning rate | Coupled | Tightly coupled | Decoupled in the paper's form |
+
+## Tests
+
+```bash
+pytest
+```
+
+## References
+
+- Loshchilov and Hutter, *Decoupled Weight Decay Regularization*, ICLR 2019. [arXiv:1711.05101](https://arxiv.org/abs/1711.05101)
+- Kingma and Ba, *Adam: A Method for Stochastic Optimization*, ICLR 2015. [arXiv:1412.6980](https://arxiv.org/abs/1412.6980)
