@@ -1,7 +1,7 @@
 # AdamWoptimize
 
 A from-scratch NumPy implementation of **AdamW**: the Adam optimiser with *decoupled* weight decay
-([Loshchilov & Hutter, *Decoupled Weight Decay Regularization*](https://arxiv.org/abs/1711.05101)).
+([Loshchilov & Hutter, *Decoupled Weight Decay Regularization*](https://arxiv.org)).
 
 > **In one sentence:** Adam gives every weight its own step size. AdamW also shrinks the weights
 > directly, instead of mixing that shrinking into the gradient.
@@ -108,7 +108,7 @@ The two conventions differ in whether the decay is multiplied by the learning ra
 
 ## Practical notes
 
-- **Step size is about $\gamma_t$.** When gradients are steady and $\epsilon \ll \sqrt{\hat v_t}$, $\hat m_t/\sqrt{\hat v_t} \approx \operatorname{sign}(g)$, so each step is close to $\gamma_t$ whatever the gradient's scale.
+- **Step size is about $\gamma_t$.** When gradients are steady and $\epsilon \ll \sqrt{\hat v_t}$, $\hat m_t/\sqrt{\hat v_t} \approx \mathop{\mathrm{sign}}(g)$, so each step is close to $\gamma_t$ whatever the gradient's scale.
 - **Decay half-life.** Ignoring gradient updates, $\theta_t \approx e^{-\gamma\lambda t}\,\theta_0$, so every decayed weight halves every $\frac{\ln 2}{\gamma\lambda}$ steps. For $\gamma=10^{-3}$ and $\lambda=10^{-2}$ that is about 69,000 steps.
 - **Memory windows.** An average with factor $\beta$ remembers about $\frac{1}{1-\beta}$ steps: roughly 10 for $\beta_1=0.9$ and 1000 for $\beta_2=0.999$. Many large-batch runs lower $\beta_2$ to 0.95 to 0.98 so the optimiser adapts faster.
 - **Where $\epsilon$ goes.** It sits outside the square root. If gradients are near zero or underflow in mixed precision, $\epsilon$ dominates and the update behaves like momentum SGD.
@@ -133,5 +133,5 @@ pytest
 
 ## References
 
-- Loshchilov and Hutter, *Decoupled Weight Decay Regularization*, ICLR 2019. [arXiv:1711.05101](https://arxiv.org/abs/1711.05101)
-- Kingma and Ba, *Adam: A Method for Stochastic Optimization*, ICLR 2015. [arXiv:1412.6980](https://arxiv.org/abs/1412.6980)
+- Loshchilov and Hutter, *Decoupled Weight Decay Regularization*, ICLR 2019. [arXiv:1711.05101](https://arxiv.org)
+- Kingma and Ba, *Adam: A Method for Stochastic Optimization*, ICLR 2015. [arXiv:1412.6980](https://arxiv.org)
